@@ -52,7 +52,8 @@
             </div>
           </div>
           <div v-if="currentDraft" class="chat-draft">
-            <div class="chat-draft-title">当前记账草稿</div>
+            <div class="chat-draft-title">{{ currentDraft.operation === "VOID_EXPENSE" ? "当前作废草稿" : "当前记账草稿" }}</div>
+            <div v-if="currentDraft.voidReason" class="chat-draft-row">作废原因：{{ currentDraft.voidReason }}</div>
             <div class="chat-draft-row">课题：{{ draftProject }}</div>
             <div class="chat-draft-row">金额：{{ currentDraft.amount || "未填" }}</div>
             <div class="chat-draft-row">科目：{{ draftCategory }}</div>
@@ -64,7 +65,7 @@
           <confirm-card
             v-if="currentConfirmCard"
             :confirm-id="currentConfirmCard.confirmId"
-            :summary="currentConfirmCard.summary"
+            :summary="confirmSummary"
             :revision="currentConfirmCard.revision"
             :expire-at="currentConfirmCard.expireAt"
             @cancel="handleConfirmCancel"
@@ -90,6 +91,7 @@
 import { downloadBizFile } from '@/utils/bizFile'
 import { ElNotification } from "element-plus"
 import { askChat, getChatSession, clearChatSession } from "@/api/biz/chat"
+import { useDict } from "@/utils/dict"
 import { getToken } from "@/utils/auth"
 import useNotifyStore from "@/store/modules/notify"
 import ConfirmCard from "./ConfirmCard.vue"
@@ -126,7 +128,24 @@ const draftProject = computed(() => {
   if (!d || !d.projectId) return "未填"
   return (d.projectNo ? d.projectNo + " " : "") + (d.projectName || "") + "（ID " + d.projectId + "）"
 })
-const draftCategory = computed(() => (currentDraft.value && currentDraft.value.category) || "未填")
+const { budget_category } = useDict("budget_category")
+
+function categoryLabel(code) {
+  return budget_category.value.find(option => option.value === code)?.label || code
+}
+
+const draftCategory = computed(() => categoryLabel(currentDraft.value?.category) || "未填")
+const confirmSummary = computed(() => {
+  const card = currentConfirmCard.value
+  const target = card?.params?.category
+  const origin = card?.params?.originCategory
+  if (!target) return card?.summary
+  let summary = card.summary.replace(`科目：${target}`, `科目：${categoryLabel(target)}`)
+  if (origin && origin !== target) {
+    summary = summary.replace(`${categoryLabel(origin)}改为${target}`, `${categoryLabel(origin)}改为${categoryLabel(target)}`)
+  }
+  return summary
+})
 
 /** 面板跟随精灵落点：上方空间不足时向下开，右侧不足时向左收 */
 const panelStyle = computed(() => {
@@ -293,7 +312,9 @@ function handleConfirmDone(payload) {
   if (payload && payload.status === "SUCCESS") {
     messages.value.push({
       role: "assistant",
-      content: payload.originExpenseId
+      content: payload.operation === "VOID_EXPENSE"
+        ? "流水 " + payload.expenseId + " 已作废，预算已回冲"
+        : payload.originExpenseId
         ? "改账完成：原流水 " + payload.originExpenseId + " 已作废，新流水 " + payload.expenseId
           + " 已生成（可在费用管理页核对）"
         : "已记账，费用编号 " + payload.expenseId + "（可在费用管理页核对）"

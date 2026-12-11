@@ -53,7 +53,8 @@ const expireAtText = computed(() => {
 })
 
 function goExpense() {
-  router.push({ path: "/biz/expense" })
+  const { expenseId, projectId } = result.value
+  router.push({ path: "/biz/expense", query: projectId ? { expenseId, projectId } : {} })
 }
 
 /** 确认：approved=true 才执行写操作；按 status 区分成功/取消/失败/处理中/未知 */
@@ -95,10 +96,12 @@ function applyResult(data) {
         ? "该确认已完成（重复确认返回同一结果）"
         : (origin ? "改账成功：原流水 " + origin + " 已作废" : (data.message || "记账成功")),
       expenseId: data.expenseId,
+      projectId: data.projectId,
       closable: true
     }
     emit("done", {
       status,
+      operation: data.operation,
       expenseId: data.expenseId,
       originExpenseId: origin || null,
       replayed: !!data.replayed
@@ -115,7 +118,7 @@ function applyResult(data) {
     message: data.message || "操作未执行",
     hint: status === "PROCESSING" || status === "UNKNOWN"
       ? "请先到费用流水核实是否已入账；确认请求不会自动重发"
-      : "该确认卡已不可用，请重新发起改账",
+      : "该确认卡已不可用，请重新发起所需操作",
     closable: true
   }
   if (dead) {

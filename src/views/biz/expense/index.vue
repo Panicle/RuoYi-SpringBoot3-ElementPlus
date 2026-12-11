@@ -13,7 +13,7 @@
             @change="onProjectChange"
           >
             <el-option
-              v-for="p in projectOptions"
+              v-for="p in displayedProjectOptions"
               :key="p.projectId"
               :label="`${p.projectNo || ''} ${p.projectName || ''}`"
               :value="p.projectId"
@@ -100,6 +100,9 @@
       <el-card class="mb8" shadow="never">
         <template #header>
           <span class="card-title">经费流水</span>
+          <el-tag v-if="locatedExpenseId" class="ml10" closable @close="handleQuery">
+            流水 {{ locatedExpenseId }}
+          </el-tag>
         </template>
 
         <el-form :model="expenseQuery" ref="expenseQueryRef" :inline="true">
@@ -148,7 +151,9 @@
           </el-col>
         </el-row>
 
+        <div ref="expenseTableAnchor">
         <el-table v-loading="expenseLoading" :data="expenseList">
+          <el-table-column v-if="locatedExpenseId" label="流水编号" align="center" prop="expenseId" width="110" />
           <el-table-column label="日期" align="center" prop="expenseDate" width="110" />
           <el-table-column label="科目" align="center" width="120">
             <template #default="scope">
@@ -166,7 +171,13 @@
           <el-table-column label="说明" prop="description" :show-overflow-tooltip="true" />
           <el-table-column label="凭证" align="center" width="90">
             <template #default="scope">
-              <el-link v-if="scope.row.voucherUrl" type="primary" :href="baseUrl + scope.row.voucherUrl" target="_blank" underline="never">查看</el-link>
+              <el-link v-if="scope.row.voucherUrl" type="primary" @click.prevent="downloadBizFile(scope.row.voucherUrl)" target="_blank" underline="never">查看</el-link>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="合同编号" align="center" width="140">
+            <template #default="scope">
+              <span v-if="scope.row.contractNo">{{ scope.row.contractNo }}</span>
               <span v-else>-</span>
             </template>
           </el-table-column>
@@ -180,6 +191,7 @@
             </template>
           </el-table-column>
         </el-table>
+        </div>
 
         <pagination
           v-show="expenseTotal > 0"
@@ -227,18 +239,31 @@
 </template>
 
 <script setup name="Expense">
+import { useRoute, useRouter } from "vue-router"
+import { downloadBizFile } from '@/utils/bizFile'
 import { listProject } from "@/api/biz/project"
 import { listBudget, getBudgetSummary, listExpense, voidExpense, listExpenseAlert, handleExpenseAlert } from "@/api/biz/expense"
 import { BUDGET_CATEGORIES } from "@/views/biz/project/budgetSplit"
 import ExpenseDialog from "./expenseDialog.vue"
 
 const { proxy } = getCurrentInstance()
+const route = useRoute()
+const router = useRouter()
 const { budget_category, expense_status, alert_level } = proxy.useDict("budget_category", "expense_status", "alert_level")
 
 const baseUrl = import.meta.env.VITE_APP_BASE_API
 
 const projectOptions = ref([])
 const selectedProjectId = ref(undefined)
+const locatedProject = ref(null)
+const locatedExpenseId = ref(undefined)
+const expenseTableAnchor = ref()
+const displayedProjectOptions = computed(() => {
+  const project = locatedProject.value
+  return project && !projectOptions.value.some(option => option.projectId === project.projectId)
+    ? [project, ...projectOptions.value]
+    : projectOptions.value
+})
 
 const expenseDialogRef = ref()
 
@@ -351,18 +376,35 @@ const expenseQuery = reactive({
   status: undefined
 })
 
-function getExpenseList() {
+let expenseRequest = 0
+async function getExpenseList() {
+  const request = ++expenseRequest
   if (!selectedProjectId.value) return
   expenseLoading.value = true
-  const query = proxy.addDateRange({ ...expenseQuery, projectId: selectedProjectId.value }, dateRange.value, "ExpenseDate")
-  listExpense(query).then(response => {
+  const targetId = locatedExpenseId.value
+  const query = proxy.addDateRange({ ...expenseQuery, projectId: selectedProjectId.value, expenseId: targetId }, dateRange.value, "ExpenseDate")
+  try {
+    const response = await listExpense(query)
+    if (request !== expenseRequest) return
     expenseList.value = response.rows || []
     expenseTotal.value = response.total || 0
-    expenseLoading.value = false
-  }).catch(() => { expenseLoading.value = false })
+    if (targetId && !expenseList.value.length) proxy.$modal.msgWarning("该流水不存在或当前账号无权查看")
+    if (targetId && expenseList.value.length) {
+      await nextTick()
+      if (request === expenseRequest) expenseTableAnchor.value?.scrollIntoView({ block: "center" })
+    }
+  } catch {
+    if (request === expenseRequest && targetId) {
+      expenseList.value = []
+      expenseTotal.value = 0
+    }
+  } finally {
+    if (request === expenseRequest) expenseLoading.value = false
+  }
 }
 
 function handleQuery() {
+  clearLocatedExpense()
   expenseQuery.pageNum = 1
   getExpenseList()
 }
@@ -438,8 +480,25 @@ function loadProjectOptions() {
 }
 
 function onProjectChange() {
+  clearLocatedExpense()
+  refreshProject()
+}
+
+function clearLocatedExpense() {
+  locatedExpenseId.value = undefined
+  if (route.query.expenseId) {
+    const query = { ...route.query }
+    delete query.expenseId
+    delete query.projectId
+    router.replace({ query })
+  }
+}
+
+function refreshProject() {
   expenseQuery.pageNum = 1
   if (!selectedProjectId.value) {
+    expenseRequest++
+    expenseLoading.value = false
     budgetSplitList.value = []
     budgetSummary.value = {}
     expenseList.value = []
@@ -452,6 +511,31 @@ function onProjectChange() {
   getExpenseList()
   loadAlerts()
 }
+
+watch(() => [route.query.projectId, route.query.expenseId], async ([projectId, expenseId], _, onCleanup) => {
+  if (typeof projectId !== "string" || !/^[1-9]\d{0,18}$/.test(projectId) ||
+      typeof expenseId !== "string" || !/^[1-9]\d{0,18}$/.test(expenseId)) return
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const { rows } = await listProject({ projectId, pageNum: 1, pageSize: 1 })
+    if (!active) return
+    const project = rows?.find(row => String(row.projectId) === projectId)
+    if (!project) {
+      proxy.$modal.msgWarning("该课题不存在或当前账号无权查看")
+      return
+    }
+    locatedProject.value = project
+    selectedProjectId.value = project.projectId
+    locatedExpenseId.value = expenseId
+    expenseQuery.category = undefined
+    expenseQuery.status = undefined
+    dateRange.value = []
+    refreshProject()
+  } catch {
+    // 请求层已提示加载失败。
+  }
+}, { immediate: true })
 
 function formatAmount(val) {
   if (val == null || val === "") return "0.00"
